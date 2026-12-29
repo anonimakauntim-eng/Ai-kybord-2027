@@ -12,28 +12,36 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Unpack ZIP project
+      - name: Find & unpack ZIP
         run: |
-          mkdir -p workspace
-          ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
-          if [ -z "$ZIP_FILE" ]; then
-            echo "ZIP fayl topilmadi"
+          rm -rf workspace && mkdir -p workspace
+          ZIP_PATH=""
+          for f in $(find . -maxdepth 2 -type f ! -path "./.git/*" ! -path "./.github/*"); do
+            if file "$f" | grep -qi "Zip archive"; then
+              ZIP_PATH="$f"
+              break
+            fi
+          done
+          if [ -z "$ZIP_PATH" ]; then
+            echo "XATO: Repozitoriyada ZIP fayl topilmadi."
             exit 1
           fi
-          unzip -q "$ZIP_FILE" -d workspace
+          echo "Topilgan ZIP: $ZIP_PATH"
+          unzip -q "$ZIP_PATH" -d workspace
 
-      - name: Inject copyright & LICENSE (Layer 1)
+      - name: Layer 1 & 2 - LICENSE, headers & brand string
         run: |
-          PROJECT_DIR=$(find workspace -maxdepth 3 -name "gradlew" -o -name "pubspec.yaml" | head -n 1 | xargs -r dirname)
-          PROJECT_DIR="${PROJECT_DIR:-workspace}"
+          PROJ_DIR=$(find workspace -maxdepth 4 -name "build.gradle.kts" -o -name "build.gradle" | head -n 1 | xargs -r dirname)
+          PROJ_DIR="${PROJ_DIR:-workspace}"
+          echo "Loyiha papkasi: $PROJ_DIR"
 
-          cat <<'EOF' > "$PROJECT_DIR/LICENSE"
+          cat <<'EOF' > "$PROJ_DIR/LICENSE"
           All Rights Reserved
 
           Copyright (c) 2027 D os Studio — Diyorbek. Barcha huquqlar himoyalangan.
           EOF
 
-          python3 - "$PROJECT_DIR" <<'PY'
+          python3 - "$PROJ_DIR" <<'PY'
           import os, sys
 
           root = sys.argv[1]
@@ -42,17 +50,28 @@ jobs:
               "Paket ildizi: uz.diyorbek.aikybord | "
               "© 2027 D os Studio — Diyorbek. Barcha huquqlar himoyalangan. */\n"
           )
-          exts = (".kt", ".java", ".dart", ".ts", ".tsx", ".js")
-
+          exts = (".kt", ".java", ".kts")
           for base, _, files in os.walk(root):
+              if "/build/" in base or base.endswith("/build"):
+                  continue
               for name in files:
-                  if name.endswith(exts):
-                      path = os.path.join(base, name)
-                      with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                          content = f.read()
-                      if "D os Studio" not in content:
-                          with open(path, "w", encoding="utf-8") as f:
-                              f.write(header + content)
+                  if name.endswith(exts) and name != "settings.gradle.kts":
+                      p = os.path.join(base, name)
+                      txt = open(p, "r", encoding="utf-8", errors="ignore").read()
+                      if "D os Studio" not in txt:
+                          open(p, "w", encoding="utf-8").write(header + txt)
+
+          strings_path = os.path.join(root, "app", "src", "main", "res", "values", "strings.xml")
+          if os.path.exists(strings_path):
+              txt = open(strings_path, "r", encoding="utf-8", errors="ignore").read()
+              if "dos_studio_copyright" not in txt and "</resources>" in txt:
+                  addition = (
+                      '    <string name="dos_studio_brand">D os Studio</string>\n'
+                      '    <string name="dos_studio_author">Diyorbek</string>\n'
+                      '    <string name="dos_studio_copyright">© 2027 D os Studio — Diyorbek. Barcha huquqlar himoyalangan.</string>\n'
+                  )
+                  txt = txt.replace("</resources>", addition + "</resources>")
+                  open(strings_path, "w", encoding="utf-8").write(txt)
           PY
 
       - name: Set up JDK 17
@@ -61,25 +80,38 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Decode release.keystore & build signed APK
+      - name: Install Gradle (if gradlew missing)
+        run: |
+          PROJ_DIR=$(find workspace -maxdepth 4 -name "build.gradle.kts" -o -name "build.gradle" | head -n 1 | xargs -r dirname)
+          if [ ! -f "$PROJ_DIR/gradlew" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq gradle
+          fi
+
+      - name: Layer 3 - Decode keystore & build signed APK
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          PROJECT_DIR=$(find workspace -maxdepth 3 -name "gradlew" | head -n 1 | xargs -r dirname)
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "Android Gradle loyiha (gradlew) topilmadi"
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "XATO: GitHub Secrets to'liq emas (RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD)."
             exit 1
           fi
 
-          mkdir -p "$PROJECT_DIR/app"
-          echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 --decode > "$PROJECT_DIR/app/release.keystore"
+          PROJ_DIR=$(find workspace -maxdepth 4 -name "build.gradle.kts" -o -name "build.gradle" | head -n 1 | xargs -r dirname)
+          mkdir -p "$PROJ_DIR/app"
+          echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 --decode > "$PROJ_DIR/app/release.keystore"
 
-          cd "$PROJECT_DIR"
-          chmod +x ./gradlew
-          ./gradlew assembleRelease \
+          cd "$PROJ_DIR"
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            GRADLE_BIN="./gradlew"
+          else
+            GRADLE_BIN="gradle"
+          fi
+
+          $GRADLE_BIN assembleRelease --no-daemon \
             -Pandroid.injected.signing.store.file="$(pwd)/app/release.keystore" \
             -Pandroid.injected.signing.store.password="$STORE_PASS" \
             -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
