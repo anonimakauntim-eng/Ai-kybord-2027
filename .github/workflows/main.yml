@@ -1,4 +1,4 @@
-name: Build Signed APK from ZIP
+name: Build APK from ZIP (No Secrets)
 
 on:
   workflow_dispatch:
@@ -29,51 +29,6 @@ jobs:
           echo "Topilgan ZIP: $ZIP_PATH"
           unzip -q "$ZIP_PATH" -d workspace
 
-      - name: Layer 1 & 2 - LICENSE, headers & brand string
-        run: |
-          PROJ_DIR=$(find workspace -maxdepth 4 -name "build.gradle.kts" -o -name "build.gradle" | head -n 1 | xargs -r dirname)
-          PROJ_DIR="${PROJ_DIR:-workspace}"
-          echo "Loyiha papkasi: $PROJ_DIR"
-
-          cat <<'EOF' > "$PROJ_DIR/LICENSE"
-          All Rights Reserved
-
-          Copyright (c) 2027 D os Studio — Diyorbek. Barcha huquqlar himoyalangan.
-          EOF
-
-          python3 - "$PROJ_DIR" <<'PY'
-          import os, sys
-
-          root = sys.argv[1]
-          header = (
-              "/* Brend: D os Studio | Muallif: Diyorbek | "
-              "Paket ildizi: uz.diyorbek.aikybord | "
-              "© 2027 D os Studio — Diyorbek. Barcha huquqlar himoyalangan. */\n"
-          )
-          exts = (".kt", ".java", ".kts")
-          for base, _, files in os.walk(root):
-              if "/build/" in base or base.endswith("/build"):
-                  continue
-              for name in files:
-                  if name.endswith(exts) and name != "settings.gradle.kts":
-                      p = os.path.join(base, name)
-                      txt = open(p, "r", encoding="utf-8", errors="ignore").read()
-                      if "D os Studio" not in txt:
-                          open(p, "w", encoding="utf-8").write(header + txt)
-
-          strings_path = os.path.join(root, "app", "src", "main", "res", "values", "strings.xml")
-          if os.path.exists(strings_path):
-              txt = open(strings_path, "r", encoding="utf-8", errors="ignore").read()
-              if "dos_studio_copyright" not in txt and "</resources>" in txt:
-                  addition = (
-                      '    <string name="dos_studio_brand">D os Studio</string>\n'
-                      '    <string name="dos_studio_author">Diyorbek</string>\n'
-                      '    <string name="dos_studio_copyright">© 2027 D os Studio — Diyorbek. Barcha huquqlar himoyalangan.</string>\n'
-                  )
-                  txt = txt.replace("</resources>", addition + "</resources>")
-                  open(strings_path, "w", encoding="utf-8").write(txt)
-          PY
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -83,26 +38,15 @@ jobs:
       - name: Install Gradle (if gradlew missing)
         run: |
           PROJ_DIR=$(find workspace -maxdepth 4 -name "build.gradle.kts" -o -name "build.gradle" | head -n 1 | xargs -r dirname)
+          PROJ_DIR="${PROJ_DIR:-workspace}"
           if [ ! -f "$PROJ_DIR/gradlew" ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq gradle
           fi
 
-      - name: Layer 3 - Decode keystore & build signed APK
-        env:
-          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-          STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+      - name: Build APK (assembleDebug)
         run: |
-          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
-            echo "XATO: GitHub Secrets to'liq emas (RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD)."
-            exit 1
-          fi
-
           PROJ_DIR=$(find workspace -maxdepth 4 -name "build.gradle.kts" -o -name "build.gradle" | head -n 1 | xargs -r dirname)
-          mkdir -p "$PROJ_DIR/app"
-          echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 --decode > "$PROJ_DIR/app/release.keystore"
-
+          PROJ_DIR="${PROJ_DIR:-workspace}"
           cd "$PROJ_DIR"
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
@@ -110,15 +54,10 @@ jobs:
           else
             GRADLE_BIN="gradle"
           fi
+          $GRADLE_BIN assembleDebug --no-daemon
 
-          $GRADLE_BIN assembleRelease --no-daemon \
-            -Pandroid.injected.signing.store.file="$(pwd)/app/release.keystore" \
-            -Pandroid.injected.signing.store.password="$STORE_PASS" \
-            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$KEY_PASS"
-
-      - name: Upload signed APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Ai-kybord-2027-signed-apk
+          name: Ai-kybord-2027-debug-apk
           path: "workspace/**/*.apk"
